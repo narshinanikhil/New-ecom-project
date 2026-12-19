@@ -1,0 +1,35 @@
+pipeline {
+  agent any
+  options { timestamps(); disableConcurrentBuilds() }
+  environment { AWS_REGION = 'ap-south-1'; ECR_REPO = 'ecom-demo'; GITOPS_BRANCH = 'main' }
+  stages {
+    stage('Test') { steps { dir('app') { sh 'npm ci || npm install'; sh 'npm test' } } }
+    stage('Build and push') { steps {
+      sh '''set -eu
+      ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+      TAG=$(git rev-parse --short=12 HEAD)
+      aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$REGISTRY"
+      docker build -t "$REGISTRY/$ECR_REPO:$TAG" app
+      docker push "$REGISTRY/$ECR_REPO:$TAG"
+      printf '%s' "$TAG" > .image-tag
+      printf '%s' "$REGISTRY/$ECR_REPO" > .image-repo
+      '''
+    } }
+    stage('Update GitOps manifest') { steps {
+      sshagent(credentials: ['gitops-ssh']) {
+        sh '''set -eu
+        TAG=$(cat .image-tag); REPO=$(cat .image-repo)
+        python3 scripts/update_values.py helm/ecom/values.yaml "$REPO" "$TAG"
+        git config user.name 'jenkins-gitops'
+        git config user.email 'jenkins@example.invalid'
+        git add helm/ecom/values.yaml
+        if ! git diff --cached --quiet; then
+          git commit -m "deploy: $TAG [skip ci]"
+          git push origin HEAD:main
+        fi
+        '''
+      }
+    } }
+  }
+}
