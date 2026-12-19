@@ -1,0 +1,6 @@
+**/.terraform/
+*.tfstate*
+*.tfplan
+node_modules/
+.image-tag
+.image-repo
